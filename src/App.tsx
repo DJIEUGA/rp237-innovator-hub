@@ -15,49 +15,71 @@ export default function App() {
   const [breathePhaseIndex, setBreathePhaseIndex] = useState(0);
   
   const audioContextRef = useRef<AudioContext | null>(null);
-  const gainNodeRef = useRef<GainNode | null>(null);
+  const ambianceAudioRef = useRef<HTMLAudioElement | null>(null);
   const t = translations[lang];
 
-  // Helper to play subtle feedback sounds
+  // Helper to play gentle water-drop style feedback sounds
   const playSound = (type: 'click' | 'transition' | 'success') => {
-    if (!audioContextRef.current) return;
-    
-    const ctx = audioContextRef.current;
-    if (ctx.state === 'suspended') ctx.resume();
-
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    
-    osc.connect(g);
-    g.connect(ctx.destination);
-    
+    const ctx = audioContextRef.current ?? new (window.AudioContext || (window as any).webkitAudioContext)();
+    audioContextRef.current = ctx;
+    if (ctx.state === 'suspended') void ctx.resume();
     const now = ctx.currentTime;
 
+    const playDroplet = (startAt: number, startFreq: number, endFreq: number, duration: number, volume: number) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(startFreq, startAt);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, startAt + duration);
+
+      filter.type = 'lowpass';
+      filter.frequency.value = 2200;
+
+      g.gain.setValueAtTime(0.0001, startAt);
+      g.gain.exponentialRampToValueAtTime(volume, startAt + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(ctx.destination);
+
+      osc.start(startAt);
+      osc.stop(startAt + duration);
+    };
+
     if (type === 'click') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(440, now);
-      osc.frequency.exponentialRampToValueAtTime(110, now + 0.1);
-      g.gain.setValueAtTime(0.05, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-      osc.start(now);
-      osc.stop(now + 0.1);
+      playDroplet(now, 980, 380, 0.14, 0.035);
     } else if (type === 'transition') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(220, now);
-      osc.frequency.exponentialRampToValueAtTime(440, now + 0.2);
-      g.gain.setValueAtTime(0.03, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-      osc.start(now);
-      osc.stop(now + 0.2);
-    } else if (type === 'success') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(330, now);
-      osc.frequency.exponentialRampToValueAtTime(660, now + 0.1);
-      osc.frequency.exponentialRampToValueAtTime(880, now + 0.3);
-      g.gain.setValueAtTime(0.05, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-      osc.start(now);
-      osc.stop(now + 0.4);
+      playDroplet(now, 760, 280, 0.22, 0.03);
+    } else {
+      playDroplet(now, 880, 360, 0.18, 0.035);
+      playDroplet(now + 0.12, 1040, 420, 0.2, 0.03);
+    }
+  };
+
+  const trackAcceptChallengeClick = async () => {
+    const webhookUrl = import.meta.env.VITE_GOOGLE_SHEETS_WEBHOOK_URL;
+    if (!webhookUrl) return;
+
+    try {
+      await fetch(webhookUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          event: 'accept_challenge_click',
+          language: lang,
+          timestamp: new Date().toISOString(),
+          page: window.location.href,
+          userAgent: navigator.userAgent
+        })
+      });
+    } catch (error) {
+      console.warn('Google Sheets tracking failed', error);
     }
   };
 
@@ -84,64 +106,34 @@ export default function App() {
     setCurrentStep(step);
   };
 
-  // Web Audio API Synthesizer - Softer Ambiance
+  // Soundtrack logic
   const toggleAudio = () => {
     if (isAudioPlaying) {
-      if (gainNodeRef.current && audioContextRef.current) {
-        gainNodeRef.current.gain.setTargetAtTime(0, audioContextRef.current.currentTime, 1.5);
-        setTimeout(() => {
-          audioContextRef.current?.suspend();
-        }, 1500);
-      }
+      ambianceAudioRef.current?.pause();
       setIsAudioPlaying(false);
     } else {
-      if (!audioContextRef.current) {
-        audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
-        gainNodeRef.current = audioContextRef.current.createGain();
-        gainNodeRef.current.gain.value = 0;
-        gainNodeRef.current.connect(audioContextRef.current.destination);
-
-        const freqs = [146.83, 196.00, 220.00, 293.66]; // D3, G3, A3, D4 (Open Fifth/Harmony)
-        
-        freqs.forEach(freq => {
-          if (!audioContextRef.current || !gainNodeRef.current) return;
-          const osc = audioContextRef.current.createOscillator();
-          const filter = audioContextRef.current.createBiquadFilter();
-          
-          osc.type = 'sine';
-          osc.frequency.value = freq;
-          
-          filter.type = 'lowpass';
-          filter.frequency.value = 250; // Muffeled, softer
-          
-          const lfo = audioContextRef.current.createOscillator();
-          const lfoGain = audioContextRef.current.createGain();
-          lfo.type = 'sine';
-          lfo.frequency.value = 0.03 + Math.random() * 0.05;
-          lfoGain.gain.value = 30;
-          
-          lfo.connect(lfoGain);
-          lfoGain.connect(filter.frequency);
-          lfo.start();
-          
-          osc.connect(filter);
-          filter.connect(gainNodeRef.current);
-          osc.start();
-        });
-      }
-      
-      audioContextRef.current.resume();
-      gainNodeRef.current.gain.setTargetAtTime(0.08, audioContextRef.current.currentTime, 4); // Very soft
+      ambianceAudioRef.current?.play().catch(e => console.warn('Audio play failed', e));
       setIsAudioPlaying(true);
     }
     playSound('click');
   };
 
   useEffect(() => {
+    const audio = new Audio('/Held_by_the_Rain.mp3');
+    audio.loop = true;
+    audio.volume = 0.5;
+    ambianceAudioRef.current = audio;
+
     const interval = setInterval(() => {
       setBreathePhaseIndex(prev => (prev + 1) % 4);
     }, 4000);
-    return () => clearInterval(interval);
+    
+    return () => {
+      clearInterval(interval);
+      audio.pause();
+      audio.src = '';
+      void audioContextRef.current?.close();
+    };
   }, []);
 
   const icons = [
@@ -309,7 +301,8 @@ export default function App() {
                   <motion.div 
                     key={idx} 
                     initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true, amount: 0.2 }}
                     transition={{ delay: idx * 0.1 }}
                     className="p-6 rounded-3xl bg-white border-2 border-slate-200 border-b-6 shadow-sm hover:bg-slate-50 hover:-translate-y-1 transition-all flex flex-col group cursor-pointer"
                     onClick={() => playSound('click')}
@@ -357,7 +350,10 @@ export default function App() {
                 <motion.button 
                   whileHover={{ scale: 1.05, y: -5 }}
                   whileTap={{ scale: 0.95 }}
-                  onClick={() => handleNextStep(2)}
+                  onClick={() => {
+                    void trackAcceptChallengeClick();
+                    handleNextStep(2);
+                  }}
                   className="w-full sm:w-auto px-16 py-5 rounded-2xl bg-rp-yellow text-slate-800 font-extrabold text-xl uppercase tracking-widest shadow-[0_6px_0_0_#D4B012] hover:shadow-[0_4px_0_0_#D4B012] active:translate-y-1 active:shadow-none transition-all"
                 >
                   {t.acceptChallenge}
