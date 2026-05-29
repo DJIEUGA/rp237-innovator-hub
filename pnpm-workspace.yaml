@@ -1,0 +1,6 @@
+ignoredBuiltDependencies:
+  - '@clerk/shared'
+  - '@google/genai'
+  - esbuild
+  - msw
+  - protobufjs
